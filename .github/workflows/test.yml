@@ -1,0 +1,35 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: pytest (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405   # v6.2.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package (testing extras pull blackbull from PyPI)
+        run: pip install -e '.[testing]'
+
+      - name: Run tests (beartype-instrumented)
+        run: |
+          timeout 300 python -m pytest tests/ -q --timeout=60 \
+              --beartype-packages=blackbull_protobuf
