@@ -1,0 +1,168 @@
+"""D2 — gRPC server reflection (``grpc.reflection.v1alpha.ServerReflection``).
+
+Lets ``grpcurl`` / ``grpc_cli`` / Postman list and describe the server's
+services and invoke methods without local ``.proto`` files.  ``v1alpha`` is
+the version every client probes first (grpcurl falls back to it from ``v1``);
+``v1`` is wire-identical apart from the package name and can be added as a
+fast-follow.
+
+Symbol and file lookups search the *default* descriptor pool (where the
+application's generated ``*_pb2`` modules register) and then this package's
+private pool (where the vendored health/reflection descriptors live), so
+every service wired through :func:`~blackbull_protobuf.adapter.add_servicer`,
+:func:`~blackbull_protobuf.health.enable_health`, or this module is
+describable.  Raw-bytes services registered directly on the registry have no
+descriptors: they are still *listed*, but describing them answers NOT_FOUND.
+
+Per the reflection protocol, lookup failures are reported as an
+``ErrorResponse`` *inside* the stream — the RPC itself stays OK.
+"""
+from __future__ import annotations
+
+from google.protobuf import descriptor_pb2, descriptor_pool
+from google.protobuf.descriptor import FileDescriptor
+
+from blackbull.grpc import GrpcServiceRegistry, GrpcStatus
+
+from . import _descriptors
+from .adapter import _from_bytes, _record_service
+
+_Request = _descriptors.message_class(
+    'grpc.reflection.v1alpha.ServerReflectionRequest')
+_Response = _descriptors.message_class(
+    'grpc.reflection.v1alpha.ServerReflectionResponse')
+
+_SERVICE = _descriptors.REFLECTION_FILE.services_by_name['ServerReflection']
+
+
+def _pools() -> list:
+    # Default pool first: application gencode wins over our vendored copies
+    # when both know a file.  Untyped list: under the C++/upb implementation
+    # the pools are google._upb._message.DescriptorPool, which is not an
+    # instance of the pure-Python descriptor_pool.DescriptorPool class.
+    return [descriptor_pool.Default(), _descriptors.POOL]
+
+
+def _find(finder_name: str, *args):
+    """Run a DescriptorPool lookup across the pools; raises KeyError when no
+    pool knows the name (each pool's miss is itself a KeyError)."""
+    for pool in _pools():
+        try:
+            return getattr(pool, finder_name)(*args)
+        except KeyError:
+            continue
+    raise KeyError(args)
+
+
+def _find_file_containing_symbol(symbol: str) -> FileDescriptor:
+    """``FindFileContainingSymbol`` across the pools, with a parent-scope
+    fallback for *method* symbols (``pkg.Service.Method``): the Python pools
+    index files, messages, enums, and services but not individual methods,
+    while gRPC's C++ reflection answers them — and ``grpcurl describe`` on a
+    method depends on that."""
+    try:
+        return _find('FindFileContainingSymbol', symbol)
+    except KeyError:
+        parent, _, child = symbol.rpartition('.')
+        if not parent:
+            raise
+        fd = _find('FindFileContainingSymbol', parent)
+        try:
+            service = _find('FindServiceByName', parent)
+        except KeyError:
+            return fd       # parent is a message/enum — fields resolve to it
+        if child not in service.methods_by_name:
+            raise KeyError(symbol)
+        return fd
+
+
+def _file_closure(fd: FileDescriptor) -> list[bytes]:
+    """Serialized FileDescriptorProtos of *fd* and its transitive imports,
+    dependencies first — clients (grpcurl) need the imports to build the
+    file, and sending the closure saves them a request round-trip per dep."""
+    out: list[bytes] = []
+    seen: set[str] = set()
+
+    def visit(f: FileDescriptor) -> None:
+        if f.name in seen:
+            return
+        seen.add(f.name)
+        for dep in f.dependencies:
+            visit(dep)
+        proto = descriptor_pb2.FileDescriptorProto()
+        f.CopyToProto(proto)
+        out.append(proto.SerializeToString())
+
+    visit(fd)
+    return out
+
+
+def _service_names(registry: GrpcServiceRegistry) -> list[str]:
+    """Unique fully-qualified service names from the registry's method paths
+    (``/pkg.Service/Method``), in registration order — covers raw-bytes
+    services with no descriptors too."""
+    names: dict[str, None] = {}
+    for path in registry.methods():
+        service, _, method = path.lstrip('/').rpartition('/')
+        if service:
+            names.setdefault(service)
+    return list(names)
+
+
+def enable_reflection(registry: GrpcServiceRegistry) -> None:
+    """Register ``grpc.reflection.v1alpha.ServerReflection`` on *registry*."""
+
+    async def server_reflection_info(request_iter, context):
+        async for raw in request_iter:
+            req = _from_bytes(_Request, raw)
+            resp = _Response(valid_host=req.host)
+            resp.original_request.CopyFrom(req)
+            kind = req.WhichOneof('message_request')
+            try:
+                if kind == 'list_services':
+                    for name in _service_names(registry):
+                        resp.list_services_response.service.add(name=name)
+                elif kind == 'file_by_filename':
+                    fd = _find('FindFileByName', req.file_by_filename)
+                    resp.file_descriptor_response.file_descriptor_proto.extend(
+                        _file_closure(fd))
+                elif kind == 'file_containing_symbol':
+                    fd = _find_file_containing_symbol(
+                        req.file_containing_symbol)
+                    resp.file_descriptor_response.file_descriptor_proto.extend(
+                        _file_closure(fd))
+                elif kind == 'file_containing_extension':
+                    ext_req = req.file_containing_extension
+                    message = _find('FindMessageTypeByName',
+                                    ext_req.containing_type)
+                    ext = message.file.pool.FindExtensionByNumber(
+                        message, ext_req.extension_number)
+                    resp.file_descriptor_response.file_descriptor_proto.extend(
+                        _file_closure(ext.file))
+                elif kind == 'all_extension_numbers_of_type':
+                    name = req.all_extension_numbers_of_type
+                    message = _find('FindMessageTypeByName', name)
+                    numbers = [ext.number for ext
+                               in message.file.pool.FindAllExtensions(message)]
+                    resp.all_extension_numbers_response.base_type_name = name
+                    resp.all_extension_numbers_response.extension_number.extend(
+                        numbers)
+                else:
+                    resp.error_response.error_code = int(
+                        GrpcStatus.INVALID_ARGUMENT)
+                    resp.error_response.error_message = \
+                        'no message_request set'
+            except KeyError:
+                resp.error_response.error_code = int(GrpcStatus.NOT_FOUND)
+                resp.error_response.error_message = (
+                    'File not found.' if kind == 'file_by_filename'
+                    else 'Symbol not found.' if kind == 'file_containing_symbol'
+                    else 'Extension not found.'
+                    if kind == 'file_containing_extension'
+                    else 'Type not found.')
+            yield resp.SerializeToString()
+
+    registry.add_method(
+        f'/{_SERVICE.full_name}/ServerReflectionInfo', server_reflection_info,
+        streaming=True, client_streaming=True)
+    _record_service(registry, _SERVICE)

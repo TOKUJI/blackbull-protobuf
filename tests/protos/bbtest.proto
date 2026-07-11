@@ -1,0 +1,25 @@
+// Test-only service covering all four RPC kinds.  Regenerate the committed
+// gencode fixture with (from the repository root):
+//
+//   python -m grpc_tools.protoc -Itests/protos --python_out=tests \
+//       bbtest.proto
+syntax = "proto3";
+
+package bbtest;
+
+message HelloRequest {
+  string name = 1;
+}
+
+message HelloReply {
+  string message = 1;
+}
+
+service Greeter {
+  rpc SayHello(HelloRequest) returns (HelloReply);
+  rpc LotsOfReplies(HelloRequest) returns (stream HelloReply);
+  rpc LotsOfGreetings(stream HelloRequest) returns (HelloReply);
+  rpc BidiHello(stream HelloRequest) returns (stream HelloReply);
+  // Left unimplemented by the test servicer to exercise the skip path.
+  rpc NeverImplemented(HelloRequest) returns (HelloReply);
+}
