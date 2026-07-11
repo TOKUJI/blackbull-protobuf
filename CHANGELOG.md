@@ -4,7 +4,7 @@ All notable changes to `blackbull-protobuf` are documented here.
 Versioning is ZeroVer (0.MINOR.PATCH), independent of the BlackBull
 framework's own version.
 
-## [0.1.0] — unreleased
+## [0.1.0] — 2026-07-12
 
 Initial release (BlackBull Sprint 66, Track B of the gRPC gap analysis).
 
