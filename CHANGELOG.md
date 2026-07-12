@@ -4,6 +4,23 @@ All notable changes to `blackbull-protobuf` are documented here.
 Versioning is ZeroVer (0.MINOR.PATCH), independent of the BlackBull
 framework's own version.
 
+## [0.2.0] — 2026-07-12
+
+BlackBull Sprint 68 — reflection `v1` fast-follow.
+
+### Added
+
+- **`enable_reflection` now registers `grpc.reflection.v1` alongside
+  `grpc.reflection.v1alpha`.** The two package versions are wire-identical
+  apart from the descriptor's package name; newer gRPC clients (recent
+  grpcurl, the Go and Java runtimes) probe `v1` first and fall back to
+  `v1alpha`, so serving both means every client generation finds the
+  endpoint it looks for on the first try. Both share one handler
+  implementation; the `v1` descriptor is vendored into the same private
+  pool (`protos/grpc/reflection/v1/reflection.proto`, embedded via
+  `scripts/gen_descriptors.py`). `list_services` now reports both
+  `ServerReflection` services.
+
 ## [0.1.0] — 2026-07-12
 
 Initial release (BlackBull Sprint 66, Track B of the gRPC gap analysis).

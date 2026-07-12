@@ -53,8 +53,12 @@ The raw-bytes registry path is untouched; both styles coexist on one registry.
 
 ```python
 from blackbull_protobuf import enable_reflection
-enable_reflection(registry)
+enable_reflection(registry)   # serves both grpc.reflection.v1 and v1alpha
 ```
+
+Both reflection package versions are registered — `v1alpha` for older
+clients and `v1` for the newer ones that probe it first — so every client
+generation resolves the endpoint on the first request.
 
 ```console
 $ grpcurl -insecure localhost:8443 list
@@ -94,10 +98,11 @@ abort_with_details(context, GrpcStatus.INVALID_ARGUMENT,
 
 ## Design notes
 
-- The vendored `grpc.health.v1` / `grpc.reflection.v1alpha` descriptors are
-  embedded as serialized `FileDescriptorProto`s and loaded into a **private**
-  descriptor pool — no generated code (so no protoc↔runtime version-lock),
-  and no duplicate-file collision when the host application also imports
+- The vendored `grpc.health.v1` / `grpc.reflection.v1alpha` /
+  `grpc.reflection.v1` descriptors are embedded as serialized
+  `FileDescriptorProto`s and loaded into a **private** descriptor pool — no
+  generated code (so no protoc↔runtime version-lock), and no duplicate-file
+  collision when the host application also imports
   `grpcio-health-checking` / `grpcio-reflection` gencode.
 - Reflection describes every service registered through this package and
   *lists* raw-bytes services too (they have no descriptors to describe).

@@ -1,10 +1,11 @@
-"""D2 — gRPC server reflection (``grpc.reflection.v1alpha.ServerReflection``).
+"""D2 — gRPC server reflection (``grpc.reflection.v1alpha`` **and**
+``grpc.reflection.v1`` ``ServerReflection``).
 
 Lets ``grpcurl`` / ``grpc_cli`` / Postman list and describe the server's
-services and invoke methods without local ``.proto`` files.  ``v1alpha`` is
-the version every client probes first (grpcurl falls back to it from ``v1``);
-``v1`` is wire-identical apart from the package name and can be added as a
-fast-follow.
+services and invoke methods without local ``.proto`` files.  The two
+package versions are wire-identical apart from the name; newer clients
+probe ``v1`` first and fall back to ``v1alpha``, so
+:func:`enable_reflection` registers both.
 
 Symbol and file lookups search the *default* descriptor pool (where the
 application's generated ``*_pb2`` modules register) and then this package's
@@ -27,12 +28,14 @@ from blackbull.grpc import GrpcServiceRegistry, GrpcStatus
 from . import _descriptors
 from .adapter import _from_bytes, _record_service
 
-_Request = _descriptors.message_class(
-    'grpc.reflection.v1alpha.ServerReflectionRequest')
-_Response = _descriptors.message_class(
-    'grpc.reflection.v1alpha.ServerReflectionResponse')
-
-_SERVICE = _descriptors.REFLECTION_FILE.services_by_name['ServerReflection']
+# (service descriptor, request class, response class) per package version,
+# v1alpha first so registration order (and list_services order) is stable
+# for pre-v1 registries.
+_VERSIONS = tuple(
+    (f.services_by_name['ServerReflection'],
+     _descriptors.message_class(f'{f.package}.ServerReflectionRequest'),
+     _descriptors.message_class(f'{f.package}.ServerReflectionResponse'))
+    for f in (_descriptors.REFLECTION_FILE, _descriptors.REFLECTION_V1_FILE))
 
 
 def _pools() -> list:
@@ -110,12 +113,20 @@ def _service_names(registry: GrpcServiceRegistry) -> list[str]:
 
 
 def enable_reflection(registry: GrpcServiceRegistry) -> None:
-    """Register ``grpc.reflection.v1alpha.ServerReflection`` on *registry*."""
+    """Register ``ServerReflection`` on *registry* — both the ``v1alpha``
+    and ``v1`` package versions, so every client generation finds the one
+    it probes."""
+    for service, request_cls, response_cls in _VERSIONS:
+        _register_version(registry, service, request_cls, response_cls)
+
+
+def _register_version(registry: GrpcServiceRegistry, service,
+                      request_cls, response_cls) -> None:
 
     async def server_reflection_info(request_iter, context):
         async for raw in request_iter:
-            req = _from_bytes(_Request, raw)
-            resp = _Response(valid_host=req.host)
+            req = _from_bytes(request_cls, raw)
+            resp = response_cls(valid_host=req.host)
             resp.original_request.CopyFrom(req)
             kind = req.WhichOneof('message_request')
             try:
@@ -163,6 +174,6 @@ def enable_reflection(registry: GrpcServiceRegistry) -> None:
             yield resp.SerializeToString()
 
     registry.add_method(
-        f'/{_SERVICE.full_name}/ServerReflectionInfo', server_reflection_info,
+        f'/{service.full_name}/ServerReflectionInfo', server_reflection_info,
         streaming=True, client_streaming=True)
-    _record_service(registry, _SERVICE)
+    _record_service(registry, service)

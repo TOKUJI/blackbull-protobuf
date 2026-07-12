@@ -28,6 +28,7 @@ OUT = ROOT / 'src' / 'blackbull_protobuf' / '_descriptor_data.py'
 FILES = {
     'HEALTH': 'grpc/health/v1/health.proto',
     'REFLECTION': 'grpc/reflection/v1alpha/reflection.proto',
+    'REFLECTION_V1': 'grpc/reflection/v1/reflection.proto',
 }
 
 HEADER = '''\

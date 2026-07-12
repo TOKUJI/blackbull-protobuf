@@ -1,7 +1,7 @@
 """Private descriptor pool for the vendored gRPC service protos.
 
-The health (``grpc.health.v1``) and reflection (``grpc.reflection.v1alpha``)
-message types are built at import from embedded serialized
+The health (``grpc.health.v1``) and reflection (``grpc.reflection.v1alpha``
+and ``grpc.reflection.v1``) message types are built at import from embedded serialized
 ``FileDescriptorSet`` bytes (``_descriptor_data.py``) via the public
 descriptor-pool / message-factory APIs — no generated protobuf code, so no
 protoc↔runtime version-lock.
@@ -31,10 +31,13 @@ def _load(blob: bytes) -> None:
 
 _load(_descriptor_data.HEALTH_DESCRIPTOR_SET)
 _load(_descriptor_data.REFLECTION_DESCRIPTOR_SET)
+_load(_descriptor_data.REFLECTION_V1_DESCRIPTOR_SET)
 
 HEALTH_FILE: FileDescriptor = POOL.FindFileByName('grpc/health/v1/health.proto')
 REFLECTION_FILE: FileDescriptor = POOL.FindFileByName(
     'grpc/reflection/v1alpha/reflection.proto')
+REFLECTION_V1_FILE: FileDescriptor = POOL.FindFileByName(
+    'grpc/reflection/v1/reflection.proto')
 
 
 def message_class(full_name: str):
