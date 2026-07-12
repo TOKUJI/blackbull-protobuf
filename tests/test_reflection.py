@@ -1,4 +1,8 @@
-"""D2 — grpc.reflection.v1alpha.ServerReflection over the ASGI bridge."""
+"""D2 — grpc.reflection.{v1alpha,v1}.ServerReflection over the ASGI bridge.
+
+Every test runs against both package versions (wire-identical protocol;
+newer clients probe v1 first, grpcurl falls back to v1alpha).
+"""
 import pytest
 
 from google.protobuf import descriptor_pb2
@@ -12,10 +16,13 @@ from blackbull_protobuf._descriptors import message_class
 
 from helpers import grpc_scope, receive_stream, collector, response_messages, grpc_status
 
-_Req = message_class('grpc.reflection.v1alpha.ServerReflectionRequest')
-_Resp = message_class('grpc.reflection.v1alpha.ServerReflectionResponse')
-
-_PATH = '/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo'
+@pytest.fixture(params=['v1alpha', 'v1'])
+def refl(request):
+    """(RequestClass, ResponseClass, method path) for one reflection version."""
+    pkg = f'grpc.reflection.{request.param}'
+    return (message_class(f'{pkg}.ServerReflectionRequest'),
+            message_class(f'{pkg}.ServerReflectionResponse'),
+            f'/{pkg}.ServerReflection/ServerReflectionInfo')
 
 
 class Greeter:
@@ -36,30 +43,34 @@ def _registry():
     return reg
 
 
-async def _ask(reg, *requests):
+async def _ask(refl, reg, *requests):
     """Send reflection requests down one stream; return decoded responses."""
+    _, resp_cls, path = refl
     events, send = collector()
     await serve_grpc(
-        reg, grpc_scope(_PATH),
+        reg, grpc_scope(path),
         receive_stream(*[r.SerializeToString() for r in requests]), send)
     assert grpc_status(events) == 0
-    return [_Resp.FromString(m) for m in response_messages(events)]
+    return [resp_cls.FromString(m) for m in response_messages(events)]
 
 
 @pytest.mark.asyncio
-async def test_list_services():
+async def test_list_services(refl):
+    _Req, _, _ = refl
     reg = _registry()
-    (resp,) = await _ask(reg, _Req(list_services=''))
+    (resp,) = await _ask(refl, reg, _Req(list_services=''))
     names = [s.name for s in resp.list_services_response.service]
     assert names == ['bbtest.Greeter', 'raw.Bytes',
                      'grpc.health.v1.Health',
-                     'grpc.reflection.v1alpha.ServerReflection']
+                     'grpc.reflection.v1alpha.ServerReflection',
+                     'grpc.reflection.v1.ServerReflection']
 
 
 @pytest.mark.asyncio
-async def test_file_containing_symbol_user_service():
+async def test_file_containing_symbol_user_service(refl):
+    _Req, _, _ = refl
     reg = _registry()
-    (resp,) = await _ask(reg, _Req(file_containing_symbol='bbtest.Greeter'))
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.Greeter'))
     protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
               for b in resp.file_descriptor_response.file_descriptor_proto]
     assert [p.name for p in protos] == ['bbtest.proto']
@@ -67,71 +78,79 @@ async def test_file_containing_symbol_user_service():
 
 
 @pytest.mark.asyncio
-async def test_file_containing_symbol_method_and_message():
+async def test_file_containing_symbol_method_and_message(refl):
+    _Req, _, _ = refl
     reg = _registry()
     for symbol in ('bbtest.Greeter.SayHello', 'bbtest.HelloRequest'):
-        (resp,) = await _ask(reg, _Req(file_containing_symbol=symbol))
+        (resp,) = await _ask(refl, reg, _Req(file_containing_symbol=symbol))
         protos = resp.file_descriptor_response.file_descriptor_proto
         assert descriptor_pb2.FileDescriptorProto.FromString(
             protos[0]).name == 'bbtest.proto'
 
 
 @pytest.mark.asyncio
-async def test_nonexistent_method_symbol_is_not_found():
+async def test_nonexistent_method_symbol_is_not_found(refl):
     """The method-symbol fallback must not loosely match: an unknown method
     on a real service stays NOT_FOUND."""
+    _Req, _, _ = refl
     reg = _registry()
-    (resp,) = await _ask(reg, _Req(file_containing_symbol='bbtest.Greeter.Bogus'))
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.Greeter.Bogus'))
     assert resp.error_response.error_code == int(GrpcStatus.NOT_FOUND)
 
 
 @pytest.mark.asyncio
-async def test_file_containing_symbol_private_pool_service():
+async def test_file_containing_symbol_private_pool_service(refl):
     """Our own vendored services resolve even though they live in the
     package's private pool, not the default one."""
+    _Req, _, _ = refl
     reg = _registry()
-    (resp,) = await _ask(reg, _Req(file_containing_symbol='grpc.health.v1.Health'))
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='grpc.health.v1.Health'))
     protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
               for b in resp.file_descriptor_response.file_descriptor_proto]
     assert [p.name for p in protos] == ['grpc/health/v1/health.proto']
 
 
 @pytest.mark.asyncio
-async def test_file_by_filename():
+async def test_file_by_filename(refl):
+    _Req, _, _ = refl
     reg = _registry()
-    (resp,) = await _ask(reg, _Req(file_by_filename='bbtest.proto'))
+    (resp,) = await _ask(refl, reg, _Req(file_by_filename='bbtest.proto'))
     assert descriptor_pb2.FileDescriptorProto.FromString(
         resp.file_descriptor_response.file_descriptor_proto[0]
     ).name == 'bbtest.proto'
 
 
 @pytest.mark.asyncio
-async def test_unknown_symbol_is_in_stream_error_not_call_failure():
+async def test_unknown_symbol_is_in_stream_error_not_call_failure(refl):
+    _Req, _, _ = refl
     reg = _registry()
-    (resp,) = await _ask(reg, _Req(file_containing_symbol='no.such.Symbol'))
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='no.such.Symbol'))
     assert resp.error_response.error_code == int(GrpcStatus.NOT_FOUND)
     # the response still echoes the request that failed
     assert resp.original_request.file_containing_symbol == 'no.such.Symbol'
 
 
 @pytest.mark.asyncio
-async def test_raw_bytes_service_listed_but_not_describable():
+async def test_raw_bytes_service_listed_but_not_describable(refl):
+    _Req, _, _ = refl
     reg = _registry()
-    (resp,) = await _ask(reg, _Req(file_containing_symbol='raw.Bytes'))
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='raw.Bytes'))
     assert resp.error_response.error_code == int(GrpcStatus.NOT_FOUND)
 
 
 @pytest.mark.asyncio
-async def test_empty_request_is_invalid_argument():
+async def test_empty_request_is_invalid_argument(refl):
+    _Req, _, _ = refl
     reg = _registry()
-    (resp,) = await _ask(reg, _Req())
+    (resp,) = await _ask(refl, reg, _Req())
     assert resp.error_response.error_code == int(GrpcStatus.INVALID_ARGUMENT)
 
 
 @pytest.mark.asyncio
-async def test_multiple_requests_one_stream():
+async def test_multiple_requests_one_stream(refl):
+    _Req, _, _ = refl
     reg = _registry()
-    responses = await _ask(reg,
+    responses = await _ask(refl, reg,
                            _Req(list_services=''),
                            _Req(file_containing_symbol='bbtest.Greeter'),
                            _Req(file_containing_symbol='nope'))
