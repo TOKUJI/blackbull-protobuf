@@ -4,7 +4,7 @@ All notable changes to `blackbull-protobuf` are documented here.
 Versioning is ZeroVer (0.MINOR.PATCH), independent of the BlackBull
 framework's own version.
 
-## [0.2.0] — 2026-07-12
+## [0.2.0] — 2026-07-13
 
 BlackBull Sprint 68 — reflection `v1` fast-follow.
 
