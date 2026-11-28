@@ -14,7 +14,7 @@ import bbtest_pb2
 from blackbull_protobuf import add_servicer, enable_health, enable_reflection
 from blackbull_protobuf._descriptors import message_class
 
-from helpers import grpc_scope, receive_stream, collector, response_messages, grpc_status
+from helpers import grpc_connection, receive_stream, collector, response_messages, grpc_status
 
 @pytest.fixture(params=['v1alpha', 'v1'])
 def refl(request):
@@ -48,7 +48,7 @@ async def _ask(refl, reg, *requests):
     _, resp_cls, path = refl
     events, send = collector()
     await serve_grpc(
-        reg, grpc_scope(path),
+        reg, grpc_connection(path),
         receive_stream(*[r.SerializeToString() for r in requests]), send)
     assert grpc_status(events) == 0
     return [resp_cls.FromString(m) for m in response_messages(events)]

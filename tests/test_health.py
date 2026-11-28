@@ -10,7 +10,7 @@ from blackbull_protobuf import enable_health, HealthService
 from blackbull_protobuf._descriptors import message_class
 
 from helpers import (
-    grpc_scope, receive_with, collector, response_messages, grpc_status,
+    grpc_connection, receive_with, collector, response_messages, grpc_status,
 )
 
 _Req = message_class('grpc.health.v1.HealthCheckRequest')
@@ -23,7 +23,7 @@ def _check_body(service=''):
 
 async def _check(reg, service=''):
     events, send = collector()
-    await serve_grpc(reg, grpc_scope('/grpc.health.v1.Health/Check'),
+    await serve_grpc(reg, grpc_connection('/grpc.health.v1.Health/Check'),
                      receive_with(_check_body(service)), send)
     return events
 
@@ -75,7 +75,7 @@ async def test_set_invalid_status_raises():
 
 def _watch_gen(reg, health, service):
     handler = reg.lookup('/grpc.health.v1.Health/Watch')
-    ctx = GrpcContext(grpc_scope('/grpc.health.v1.Health/Watch'))
+    ctx = GrpcContext(grpc_connection('/grpc.health.v1.Health/Watch'))
     return handler(_Req(service=service).SerializeToString(), ctx)
 
 

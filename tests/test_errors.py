@@ -14,7 +14,7 @@ from blackbull_protobuf import (
 )
 from blackbull_protobuf.errors import GRPC_DETAILS_METADATA_KEY
 
-from helpers import grpc_scope, receive_with, collector, trailers_of
+from helpers import grpc_connection, receive_with, collector, trailers_of
 
 
 def _bad_request():
@@ -47,7 +47,7 @@ class TestStatusDetailsTrailer:
 
 class TestAbortWithDetails:
     def test_raises_grpc_error_and_sets_trailer(self):
-        ctx = GrpcContext({'type': 'http', 'headers': []})
+        ctx = GrpcContext(grpc_connection('/'))
         with pytest.raises(GrpcError) as exc:
             abort_with_details(ctx, GrpcStatus.INVALID_ARGUMENT,
                                'name is required', [_bad_request()])
@@ -58,7 +58,7 @@ class TestAbortWithDetails:
         assert _decode_trailer(value).message == 'name is required'
 
     def test_preserves_other_trailing_metadata(self):
-        ctx = GrpcContext({'type': 'http', 'headers': []})
+        ctx = GrpcContext(grpc_connection('/'))
         ctx.set_trailing_metadata([(b'x-request-id', b'42')])
         with pytest.raises(GrpcError):
             abort_with_details(ctx, GrpcStatus.NOT_FOUND, 'gone')
@@ -67,7 +67,7 @@ class TestAbortWithDetails:
         assert GRPC_DETAILS_METADATA_KEY in md
 
     def test_replaces_stale_details_trailer(self):
-        ctx = GrpcContext({'type': 'http', 'headers': []})
+        ctx = GrpcContext(grpc_connection('/'))
         with pytest.raises(GrpcError):
             abort_with_details(ctx, GrpcStatus.NOT_FOUND, 'first')
         with pytest.raises(GrpcError):
@@ -93,7 +93,7 @@ async def test_details_ride_the_wire_through_serve_grpc():
 
     events, send = collector()
     await serve_grpc(
-        reg, grpc_scope('/bbtest.Greeter/SayHello'),
+        reg, grpc_connection('/bbtest.Greeter/SayHello'),
         receive_with(encode_message(
             bbtest_pb2.HelloRequest(name='').SerializeToString())), send)
 
