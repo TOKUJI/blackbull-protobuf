@@ -1,17 +1,12 @@
-"""Shared fake-ASGI harness for driving ``serve_grpc`` without a socket.
+"""Drive the native gRPC handler directly with framed requests."""
 
-Mirrors the harness in BlackBull's ``tests/unit/test_grpc.py``: a scope dict,
-a canned ``receive`` (whole body in one event, or one event per message for
-streaming requests), and a ``send`` collector.
-"""
 from blackbull.grpc import encode_message, decode_messages
+from blackbull.testing.native import build_connection
 
 
-def grpc_scope(path, headers=None):
-    base = [(b'content-type', b'application/grpc'), (b':method', b'POST')]
-    if headers:
-        base += headers
-    return {'type': 'http', 'path': path, 'headers': base}
+def grpc_connection(path):
+    return build_connection('POST', path, http_version='2',
+                            headers=[(b'content-type', b'application/grpc')])
 
 
 def receive_with(body: bytes):
@@ -50,17 +45,16 @@ def collector():
 
 def response_messages(events):
     """De-framed response message bytes across all body events."""
-    body = b''.join(e['body'] for e in events
-                    if e['type'] == 'http.response.body')
+    body = b''.join(event.body for event in events if event.body is not None)
     return [m for _, m in decode_messages(body)]
 
 
 def trailers_of(events):
     """grpc trailers as a dict from the terminal trailers event."""
-    for e in events:
-        if e['type'] == 'http.response.trailers':
-            return dict(e['headers'])
-    raise AssertionError('no http.response.trailers event emitted')
+    for event in events:
+        if event.trailers is not None:
+            return dict(event.trailers)
+    raise AssertionError('no gRPC response trailers emitted')
 
 
 def grpc_status(events) -> int:

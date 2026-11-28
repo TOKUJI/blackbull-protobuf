@@ -8,7 +8,7 @@ import bbtest_pb2
 from blackbull_protobuf import add_servicer, registered_service_descriptors
 
 from helpers import (
-    grpc_scope, receive_with, receive_stream, collector,
+    grpc_connection, receive_with, receive_stream, collector,
     response_messages, trailers_of, grpc_status,
 )
 
@@ -129,14 +129,14 @@ class TestRegistration:
 
 
 # ---------------------------------------------------------------------------
-# The four RPC kinds over the ASGI bridge
+# The four RPC kinds through the native handler
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_unary_unary():
     reg, _ = _registry()
     events, send = collector()
-    await serve_grpc(reg, grpc_scope('/bbtest.Greeter/SayHello'),
+    await serve_grpc(reg, grpc_connection('/bbtest.Greeter/SayHello'),
                      receive_with(_req('BlackBull')), send)
     assert grpc_status(events) == 0
     (raw,) = response_messages(events)
@@ -147,7 +147,7 @@ async def test_unary_unary():
 async def test_unary_stream():
     reg, _ = _registry()
     events, send = collector()
-    await serve_grpc(reg, grpc_scope('/bbtest.Greeter/LotsOfReplies'),
+    await serve_grpc(reg, grpc_connection('/bbtest.Greeter/LotsOfReplies'),
                      receive_with(_req('x')), send)
     assert grpc_status(events) == 0
     replies = [bbtest_pb2.HelloReply.FromString(m).message
@@ -160,7 +160,7 @@ async def test_stream_unary():
     reg, _ = _registry()
     events, send = collector()
     await serve_grpc(
-        reg, grpc_scope('/bbtest.Greeter/LotsOfGreetings'),
+        reg, grpc_connection('/bbtest.Greeter/LotsOfGreetings'),
         receive_stream(bbtest_pb2.HelloRequest(name='a').SerializeToString(),
                        bbtest_pb2.HelloRequest(name='b').SerializeToString()),
         send)
@@ -174,7 +174,7 @@ async def test_stream_stream():
     reg, _ = _registry()
     events, send = collector()
     await serve_grpc(
-        reg, grpc_scope('/bbtest.Greeter/BidiHello'),
+        reg, grpc_connection('/bbtest.Greeter/BidiHello'),
         receive_stream(bbtest_pb2.HelloRequest(name='a').SerializeToString(),
                        bbtest_pb2.HelloRequest(name='b').SerializeToString()),
         send)
@@ -192,7 +192,7 @@ async def test_stream_stream():
 async def test_malformed_request_bytes_is_internal():
     reg, _ = _registry()
     events, send = collector()
-    await serve_grpc(reg, grpc_scope('/bbtest.Greeter/SayHello'),
+    await serve_grpc(reg, grpc_connection('/bbtest.Greeter/SayHello'),
                      receive_with(encode_message(b'\xff\xff\xff\xff')), send)
     assert grpc_status(events) == int(GrpcStatus.INTERNAL)
 
@@ -205,7 +205,7 @@ async def test_wrong_response_type_is_internal():
 
     reg, _ = _registry(Bad())
     events, send = collector()
-    await serve_grpc(reg, grpc_scope('/bbtest.Greeter/SayHello'),
+    await serve_grpc(reg, grpc_connection('/bbtest.Greeter/SayHello'),
                      receive_with(_req('x')), send)
     assert grpc_status(events) == int(GrpcStatus.INTERNAL)
 
@@ -218,7 +218,7 @@ async def test_none_response_is_internal():
 
     reg, _ = _registry(Bad())
     events, send = collector()
-    await serve_grpc(reg, grpc_scope('/bbtest.Greeter/SayHello'),
+    await serve_grpc(reg, grpc_connection('/bbtest.Greeter/SayHello'),
                      receive_with(_req('x')), send)
     assert grpc_status(events) == int(GrpcStatus.INTERNAL)
 
@@ -231,7 +231,7 @@ async def test_grpc_error_passes_through():
 
     reg, _ = _registry(Failing())
     events, send = collector()
-    await serve_grpc(reg, grpc_scope('/bbtest.Greeter/SayHello'),
+    await serve_grpc(reg, grpc_connection('/bbtest.Greeter/SayHello'),
                      receive_with(_req('x')), send)
     tr = trailers_of(events)
     assert int(tr[b'grpc-status']) == int(GrpcStatus.PERMISSION_DENIED)
