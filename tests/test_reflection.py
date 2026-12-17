@@ -161,21 +161,38 @@ async def test_multiple_requests_one_stream(refl):
     assert responses[2].WhichOneof('message_response') == 'error_response'
 
 
+
 def _host_health_gencode_with_list():
-    """The default-pool health.proto a host app gets by importing a newer
-    grpcio-health-checking: its Health service also has List."""
+    """What a host app's grpcio-health-checking gencode registers in the
+    default pool: grpc_health/v1/health.proto, whose Health also has List,
+    and an app file importing it."""
     pool = descriptor_pool.Default()
     try:
-        fd = pool.FindFileByName('grpc/health/v1/health.proto')
+        pool.FindFileByName('app/uses_health.proto')
+        return
     except KeyError:
-        proto = descriptor_pb2.FileDescriptorProto()
-        _descriptors.HEALTH_FILE.CopyToProto(proto)
-        proto.service[0].method.add(
-            name='List', input_type='.grpc.health.v1.HealthCheckRequest',
-            output_type='.grpc.health.v1.HealthCheckResponse')
-        pool.AddSerializedFile(proto.SerializeToString())
-        fd = pool.FindFileByName('grpc/health/v1/health.proto')
-    assert 'List' in fd.services_by_name['Health'].methods_by_name
+        pass
+    health = descriptor_pb2.FileDescriptorProto()
+    _descriptors.HEALTH_FILE.CopyToProto(health)
+    health.name = 'grpc_health/v1/health.proto'
+    health.service[0].method.add(
+        name='List', input_type='.grpc.health.v1.HealthCheckRequest',
+        output_type='.grpc.health.v1.HealthCheckResponse')
+    pool.AddSerializedFile(health.SerializeToString())
+    uses = descriptor_pb2.FileDescriptorProto(
+        name='app/uses_health.proto', package='app', syntax='proto3',
+        dependency=['grpc_health/v1/health.proto'])
+    uses.message_type.add(name='Wrap').field.add(
+        name='check', number=1, label=1, type=11,
+        type_name='.grpc.health.v1.HealthCheckRequest')
+    pool.AddSerializedFile(uses.SerializeToString())
+
+
+def _health_methods(resp) -> list[list[str]]:
+    protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
+              for b in resp.file_descriptor_response.file_descriptor_proto]
+    return [[m.name for m in service.method] for p in protos
+            for service in p.service if service.name == 'Health']
 
 
 @pytest.mark.asyncio
@@ -183,7 +200,8 @@ def _host_health_gencode_with_list():
     ('file_containing_symbol', 'grpc.health.v1.Health'),
     ('file_containing_symbol', 'grpc.health.v1.Health.Check'),
     ('file_containing_symbol', 'grpc.health.v1.HealthCheckRequest'),
-    ('file_by_filename', 'grpc/health/v1/health.proto'),
+    ('file_containing_symbol', 'app.Wrap'),
+    ('file_by_filename', 'grpc_health/v1/health.proto'),
 ])
 async def test_a_registered_service_is_described_as_implemented(refl, request_field, value):
     """BLA-573: enable_health implements Check and Watch, so List is not
@@ -191,10 +209,7 @@ async def test_a_registered_service_is_described_as_implemented(refl, request_fi
     _host_health_gencode_with_list()
     _Req, _, _ = refl
     (resp,) = await _ask(refl, _registry(), _Req(**{request_field: value}))
-    protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
-              for b in resp.file_descriptor_response.file_descriptor_proto]
-    [health] = [p for p in protos if p.name == 'grpc/health/v1/health.proto']
-    assert [m.name for m in health.service[0].method] == ['Check', 'Watch']
+    assert _health_methods(resp) == [['Check', 'Watch']]
 
 
 @pytest.mark.asyncio

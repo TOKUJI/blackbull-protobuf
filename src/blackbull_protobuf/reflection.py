@@ -12,9 +12,9 @@ application's generated ``*_pb2`` modules register) and then this package's
 private pool (where the vendored health/reflection descriptors live), so
 every service wired through :func:`~blackbull_protobuf.adapter.add_servicer`,
 :func:`~blackbull_protobuf.health.enable_health`, or this module is
-describable.  A file that holds a registered service is answered with the copy
-that service was registered from, so a newer copy of the same file cannot
-advertise methods the server does not implement.  Raw-bytes services registered directly on the registry have no
+describable.  A service registered on the registry is described with only
+the methods its registration implements, whichever copy of its file a pool
+holds.  Raw-bytes services registered directly on the registry have no
 descriptors: they are still *listed*, but describing them answers NOT_FOUND.
 
 Per the reflection protocol, lookup failures are reported as an
@@ -59,15 +59,6 @@ def _find(finder_name: str, *args):
     raise KeyError(args)
 
 
-def _as_registered(registry: GrpcServiceRegistry,
-                   fd: FileDescriptor) -> FileDescriptor:
-    """*fd*, or the same-named file a service on *registry* was registered from."""
-    for service in _SERVICES.get(registry, {}).values():
-        if service.file.name == fd.name:
-            return service.file
-    return fd
-
-
 def _find_file_containing_symbol(registry: GrpcServiceRegistry,
                                  symbol: str) -> FileDescriptor:
     """``FindFileContainingSymbol`` across the pools, with a parent-scope
@@ -76,26 +67,30 @@ def _find_file_containing_symbol(registry: GrpcServiceRegistry,
     while gRPC's C++ reflection answers them — and ``grpcurl describe`` on a
     method depends on that."""
     try:
-        return _as_registered(registry, _find('FindFileContainingSymbol', symbol))
+        return _find('FindFileContainingSymbol', symbol)
     except KeyError:
         parent, _, child = symbol.rpartition('.')
         if not parent:
             raise
-        fd = _as_registered(registry, _find('FindFileContainingSymbol', parent))
-        for service in fd.services_by_name.values():
-            if service.full_name == parent:
-                if child not in service.methods_by_name:
-                    raise KeyError(symbol) from None
-                return fd
-        return fd       # parent is a message/enum — fields resolve to it
+        fd = _find('FindFileContainingSymbol', parent)
+        try:
+            service = _find('FindServiceByName', parent)
+        except KeyError:
+            return fd       # parent is a message/enum — fields resolve to it
+        service = _SERVICES.get(registry, {}).get(parent, service)
+        if child not in service.methods_by_name:
+            raise KeyError(symbol)
+        return fd
 
 
-def _file_closure(fd: FileDescriptor) -> list[bytes]:
+def _file_closure(registry: GrpcServiceRegistry,
+                  fd: FileDescriptor) -> list[bytes]:
     """Serialized FileDescriptorProtos of *fd* and its transitive imports,
     dependencies first — clients (grpcurl) need the imports to build the
     file, and sending the closure saves them a request round-trip per dep."""
     out: list[bytes] = []
     seen: set[str] = set()
+    registered = _SERVICES.get(registry, {})
 
     def visit(f: FileDescriptor) -> None:
         if f.name in seen:
@@ -105,6 +100,14 @@ def _file_closure(fd: FileDescriptor) -> list[bytes]:
             visit(dep)
         proto = descriptor_pb2.FileDescriptorProto()
         f.CopyToProto(proto)
+        prefix = f'{proto.package}.' if proto.package else ''
+        for service in proto.service:
+            implemented = registered.get(prefix + service.name)
+            if implemented is not None:
+                methods = [m for m in service.method
+                           if m.name in implemented.methods_by_name]
+                del service.method[:]
+                service.method.extend(methods)
         out.append(proto.SerializeToString())
 
     visit(fd)
@@ -145,15 +148,14 @@ def _register_version(registry: GrpcServiceRegistry, service,
                     for name in _service_names(registry):
                         resp.list_services_response.service.add(name=name)
                 elif kind == 'file_by_filename':
-                    fd = _as_registered(
-                        registry, _find('FindFileByName', req.file_by_filename))
+                    fd = _find('FindFileByName', req.file_by_filename)
                     resp.file_descriptor_response.file_descriptor_proto.extend(
-                        _file_closure(fd))
+                        _file_closure(registry, fd))
                 elif kind == 'file_containing_symbol':
                     fd = _find_file_containing_symbol(
                         registry, req.file_containing_symbol)
                     resp.file_descriptor_response.file_descriptor_proto.extend(
-                        _file_closure(fd))
+                        _file_closure(registry, fd))
                 elif kind == 'file_containing_extension':
                     ext_req = req.file_containing_extension
                     message = _find('FindMessageTypeByName',
@@ -161,7 +163,7 @@ def _register_version(registry: GrpcServiceRegistry, service,
                     ext = message.file.pool.FindExtensionByNumber(
                         message, ext_req.extension_number)
                     resp.file_descriptor_response.file_descriptor_proto.extend(
-                        _file_closure(ext.file))
+                        _file_closure(registry, ext.file))
                 elif kind == 'all_extension_numbers_of_type':
                     name = req.all_extension_numbers_of_type
                     message = _find('FindMessageTypeByName', name)
