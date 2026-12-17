@@ -4,15 +4,17 @@ All notable changes to `blackbull-protobuf` are documented here.
 Versioning is ZeroVer (0.MINOR.PATCH), independent of the BlackBull
 framework's own version.
 
-## [Unreleased]
+## [0.2.1] — 2026-12-17
 
 ### Fixed
 
-- **Reflection describes a registered service as it is implemented
-  (BLA-573).** A file that holds a service registered on the registry is
-  answered with the copy that service was registered from, so a host's newer
-  `grpc/health/v1/health.proto` gencode no longer advertises `Health.List`,
-  which `enable_health` does not implement; `Health.List` answers NOT_FOUND.
+- **Reflection advertises only the methods the registry serves (BLA-573).**
+  Every file reflection returns, imports included, lists a served service
+  with only its registered methods, so a host's newer `grpc_health` gencode
+  no longer advertises `Health.List`, which `enable_health` does not
+  implement, and a partial servicer no longer advertises the methods
+  `add_servicer` skipped; such a method symbol answers NOT_FOUND. A file a
+  registered service came from is answered with that service's copy.
 
 ## [0.2.0] — 2026-07-13
 
