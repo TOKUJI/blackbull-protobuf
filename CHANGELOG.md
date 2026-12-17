@@ -4,6 +4,16 @@ All notable changes to `blackbull-protobuf` are documented here.
 Versioning is ZeroVer (0.MINOR.PATCH), independent of the BlackBull
 framework's own version.
 
+## [Unreleased]
+
+### Fixed
+
+- **Reflection describes a registered service as it is implemented
+  (BLA-573).** A file that holds a service registered on the registry is
+  answered with the copy that service was registered from, so a host's newer
+  `grpc/health/v1/health.proto` gencode no longer advertises `Health.List`,
+  which `enable_health` does not implement; `Health.List` answers NOT_FOUND.
+
 ## [0.2.0] — 2026-07-13
 
 BlackBull Sprint 68 — reflection `v1` fast-follow.
