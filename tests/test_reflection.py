@@ -5,13 +5,14 @@ newer clients probe v1 first, grpcurl falls back to v1alpha).
 """
 import pytest
 
-from google.protobuf import descriptor_pb2
+from google.protobuf import descriptor_pb2, descriptor_pool
 
 from blackbull.grpc import GrpcServiceRegistry, GrpcStatus
 from blackbull.grpc.asgi import serve_grpc
 
 import bbtest_pb2
 from blackbull_protobuf import add_servicer, enable_health, enable_reflection
+from blackbull_protobuf import _descriptors
 from blackbull_protobuf._descriptors import message_class
 
 from helpers import grpc_connection, receive_stream, collector, response_messages, grpc_status
@@ -158,3 +159,48 @@ async def test_multiple_requests_one_stream(refl):
     assert responses[0].WhichOneof('message_response') == 'list_services_response'
     assert responses[1].WhichOneof('message_response') == 'file_descriptor_response'
     assert responses[2].WhichOneof('message_response') == 'error_response'
+
+
+def _host_health_gencode_with_list():
+    """The default-pool health.proto a host app gets by importing a newer
+    grpcio-health-checking: its Health service also has List."""
+    pool = descriptor_pool.Default()
+    try:
+        fd = pool.FindFileByName('grpc/health/v1/health.proto')
+    except KeyError:
+        proto = descriptor_pb2.FileDescriptorProto()
+        _descriptors.HEALTH_FILE.CopyToProto(proto)
+        proto.service[0].method.add(
+            name='List', input_type='.grpc.health.v1.HealthCheckRequest',
+            output_type='.grpc.health.v1.HealthCheckResponse')
+        pool.AddSerializedFile(proto.SerializeToString())
+        fd = pool.FindFileByName('grpc/health/v1/health.proto')
+    assert 'List' in fd.services_by_name['Health'].methods_by_name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('request_field, value', [
+    ('file_containing_symbol', 'grpc.health.v1.Health'),
+    ('file_containing_symbol', 'grpc.health.v1.Health.Check'),
+    ('file_containing_symbol', 'grpc.health.v1.HealthCheckRequest'),
+    ('file_by_filename', 'grpc/health/v1/health.proto'),
+])
+async def test_a_registered_service_is_described_as_implemented(refl, request_field, value):
+    """BLA-573: enable_health implements Check and Watch, so List is not
+    advertised even when the host's gencode defines it."""
+    _host_health_gencode_with_list()
+    _Req, _, _ = refl
+    (resp,) = await _ask(refl, _registry(), _Req(**{request_field: value}))
+    protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
+              for b in resp.file_descriptor_response.file_descriptor_proto]
+    [health] = [p for p in protos if p.name == 'grpc/health/v1/health.proto']
+    assert [m.name for m in health.service[0].method] == ['Check', 'Watch']
+
+
+@pytest.mark.asyncio
+async def test_an_unimplemented_method_of_a_registered_service_is_not_found(refl):
+    _host_health_gencode_with_list()
+    _Req, _, _ = refl
+    (resp,) = await _ask(refl, _registry(),
+                         _Req(file_containing_symbol='grpc.health.v1.Health.List'))
+    assert resp.error_response.error_code == int(GrpcStatus.NOT_FOUND)
