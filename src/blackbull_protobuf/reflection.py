@@ -12,8 +12,9 @@ application's generated ``*_pb2`` modules register) and then this package's
 private pool (where the vendored health/reflection descriptors live), so
 every service wired through :func:`~blackbull_protobuf.adapter.add_servicer`,
 :func:`~blackbull_protobuf.health.enable_health`, or this module is
-describable.  A service served by the registry is described with only the
-methods it serves, whichever copy of its file a pool holds.  Raw-bytes
+describable.  A file a registered service came from is answered with that
+service's copy, and every service the registry serves is described with
+only the methods it serves.  Raw-bytes
 services registered directly on the registry have no descriptors: they are
 still *listed*, but describing them answers NOT_FOUND.
 
@@ -28,7 +29,7 @@ from google.protobuf.descriptor import FileDescriptor
 from blackbull.grpc import GrpcServiceRegistry, GrpcStatus
 
 from . import _descriptors
-from .adapter import _from_bytes, _record_service
+from .adapter import _SERVICES, _from_bytes, _record_service
 
 # (service descriptor, request class, response class) per package version,
 # v1alpha first so registration order (and list_services order) is stable
@@ -59,7 +60,26 @@ def _find(finder_name: str, *args):
     raise KeyError(args)
 
 
-def _find_file_containing_symbol(served: dict[str, set[str]],
+class _Served:
+    """What one registry serves: method names per service, and the files
+    its registered services came from, by name."""
+
+    __slots__ = ('files', 'methods')
+
+    def __init__(self, registry: GrpcServiceRegistry) -> None:
+        self.methods: dict[str, set[str]] = {}
+        for path in registry.methods():
+            service, _, method = path.lstrip('/').rpartition('/')
+            if service:
+                self.methods.setdefault(service, set()).add(method)
+        self.files = {s.file.name: s.file
+                      for s in _SERVICES.get(registry, {}).values()}
+
+    def file(self, fd: FileDescriptor) -> FileDescriptor:
+        return self.files.get(fd.name, fd)
+
+
+def _find_file_containing_symbol(served: _Served,
                                  symbol: str) -> FileDescriptor:
     """``FindFileContainingSymbol`` across the pools, with a parent-scope
     fallback for *method* symbols (``pkg.Service.Method``): the Python pools
@@ -67,23 +87,22 @@ def _find_file_containing_symbol(served: dict[str, set[str]],
     while gRPC's C++ reflection answers them — and ``grpcurl describe`` on a
     method depends on that."""
     try:
-        return _find('FindFileContainingSymbol', symbol)
+        return served.file(_find('FindFileContainingSymbol', symbol))
     except KeyError:
         parent, _, child = symbol.rpartition('.')
         if not parent:
             raise
-        fd = _find('FindFileContainingSymbol', parent)
+        fd = served.file(_find('FindFileContainingSymbol', parent))
         try:
             service = _find('FindServiceByName', parent)
         except KeyError:
             return fd       # parent is a message/enum — fields resolve to it
-        if child not in served.get(parent, service.methods_by_name):
+        if child not in served.methods.get(parent, service.methods_by_name):
             raise KeyError(symbol)
         return fd
 
 
-def _file_closure(served: dict[str, set[str]],
-                  fd: FileDescriptor) -> list[bytes]:
+def _file_closure(served: _Served, fd: FileDescriptor) -> list[bytes]:
     """Serialized FileDescriptorProtos of *fd* and its transitive imports,
     dependencies first — clients (grpcurl) need the imports to build the
     file, and sending the closure saves them a request round-trip per dep."""
@@ -91,6 +110,7 @@ def _file_closure(served: dict[str, set[str]],
     seen: set[str] = set()
 
     def visit(f: FileDescriptor) -> None:
+        f = served.file(f)
         if f.name in seen:
             return
         seen.add(f.name)
@@ -100,7 +120,7 @@ def _file_closure(served: dict[str, set[str]],
         f.CopyToProto(proto)
         prefix = f'{proto.package}.' if proto.package else ''
         for service in proto.service:
-            names = served.get(prefix + service.name)
+            names = served.methods.get(prefix + service.name)
             if names is not None:
                 methods = [m for m in service.method if m.name in names]
                 del service.method[:]
@@ -109,18 +129,6 @@ def _file_closure(served: dict[str, set[str]],
 
     visit(fd)
     return out
-
-
-def _served(registry: GrpcServiceRegistry) -> dict[str, set[str]]:
-    """Method names per fully-qualified service from the registry's paths
-    (``/pkg.Service/Method``), services in registration order — raw-bytes
-    services with no descriptors included."""
-    served: dict[str, set[str]] = {}
-    for path in registry.methods():
-        service, _, method = path.lstrip('/').rpartition('/')
-        if service:
-            served.setdefault(service, set()).add(method)
-    return served
 
 
 def enable_reflection(registry: GrpcServiceRegistry) -> None:
@@ -140,10 +148,10 @@ def _register_version(registry: GrpcServiceRegistry, service,
             resp = response_cls(valid_host=req.host)
             resp.original_request.CopyFrom(req)
             kind = req.WhichOneof('message_request')
-            served = _served(registry)
+            served = _Served(registry)
             try:
                 if kind == 'list_services':
-                    for name in served:
+                    for name in served.methods:
                         resp.list_services_response.service.add(name=name)
                 elif kind == 'file_by_filename':
                     fd = _find('FindFileByName', req.file_by_filename)

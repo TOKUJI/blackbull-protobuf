@@ -233,3 +233,35 @@ async def test_a_partial_servicer_advertises_only_what_it_implements(refl):
     assert [m.name for m in greeter.method] == ['SayHello']
     (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.Greeter.BidiHello'))
     assert resp.error_response.error_code == int(GrpcStatus.NOT_FOUND)
+
+
+@pytest.mark.asyncio
+async def test_a_service_registered_from_a_newer_copy_keeps_its_methods(refl):
+    """A service registered from a newer copy of a file the default pool also
+    holds is described from that copy, so a method only it has is served and
+    advertised."""
+    proto = descriptor_pb2.FileDescriptorProto()
+    bbtest_pb2.DESCRIPTOR.CopyToProto(proto)
+    [greeter] = [s for s in proto.service if s.name == 'Greeter']
+    greeter.method.add(name='Extra', input_type='.bbtest.HelloRequest',
+                       output_type='.bbtest.HelloReply')
+    pool = descriptor_pool.DescriptorPool()
+    pool.AddSerializedFile(proto.SerializeToString())
+    service = pool.FindServiceByName('bbtest.Greeter')
+
+    class Newer:
+        async def SayHello(self, request, context):
+            return request
+
+        async def Extra(self, request, context):
+            return request
+
+    reg = GrpcServiceRegistry()
+    add_servicer(reg, Newer(), service)
+    enable_reflection(reg)
+    _Req, _, _ = refl
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.Greeter.Extra'))
+    protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
+              for b in resp.file_descriptor_response.file_descriptor_proto]
+    [described] = [s for p in protos for s in p.service if s.name == 'Greeter']
+    assert [m.name for m in described.method] == ['SayHello', 'Extra']

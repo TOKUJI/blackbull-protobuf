@@ -13,7 +13,8 @@ framework's own version.
   with only its registered methods, so a host's newer `grpc_health` gencode
   no longer advertises `Health.List`, which `enable_health` does not
   implement, and a partial servicer no longer advertises the methods
-  `add_servicer` skipped; such a method symbol answers NOT_FOUND.
+  `add_servicer` skipped; such a method symbol answers NOT_FOUND. A file a
+  registered service came from is answered with that service's copy.
 
 ## [0.2.0] — 2026-07-13
 
