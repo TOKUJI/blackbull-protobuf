@@ -13,8 +13,9 @@ private pool (where the vendored health/reflection descriptors live), so
 every service wired through :func:`~blackbull_protobuf.adapter.add_servicer`,
 :func:`~blackbull_protobuf.health.enable_health`, or this module is
 describable.  A service served by the registry is described with only the
-methods it serves, whichever copy of its file a pool holds.  Raw-bytes services registered directly on the registry have no
-descriptors: they are still *listed*, but describing them answers NOT_FOUND.
+methods it serves, whichever copy of its file a pool holds.  Raw-bytes
+services registered directly on the registry have no descriptors: they are
+still *listed*, but describing them answers NOT_FOUND.
 
 Per the reflection protocol, lookup failures are reported as an
 ``ErrorResponse`` *inside* the stream — the RPC itself stays OK.
