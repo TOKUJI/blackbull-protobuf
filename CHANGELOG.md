@@ -8,11 +8,11 @@ framework's own version.
 
 ### Fixed
 
-- **Reflection describes a registered service as it is implemented
-  (BLA-573).** A file that holds a service registered on the registry is
-  answered with the copy that service was registered from, so a host's newer
-  `grpc/health/v1/health.proto` gencode no longer advertises `Health.List`,
-  which `enable_health` does not implement; `Health.List` answers NOT_FOUND.
+- **Reflection advertises only the methods a registered service implements
+  (BLA-573).** Every file reflection returns, imports included, lists a
+  registered service with its registration's methods, so a host's newer
+  `grpc_health` gencode no longer advertises `Health.List`, which
+  `enable_health` does not implement; `Health.List` answers NOT_FOUND.
 
 ## [0.2.0] — 2026-07-13
 
