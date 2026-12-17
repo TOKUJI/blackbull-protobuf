@@ -304,3 +304,18 @@ async def test_a_service_registered_from_another_copy(refl, registered_name):
     for symbol in ('syn.Uses', 'syn.B'):
         (resp,) = await _ask(refl, reg, _Req(file_containing_symbol=symbol))
         described(resp)
+
+
+@pytest.mark.asyncio
+async def test_a_service_serving_no_method_advertises_none(refl):
+    class Nothing:
+        pass
+
+    reg = GrpcServiceRegistry()
+    add_servicer(reg, Nothing(), bbtest_pb2.DESCRIPTOR.services_by_name['Greeter'])
+    enable_reflection(reg)
+    _Req, _, _ = refl
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.HelloRequest'))
+    protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
+              for b in resp.file_descriptor_response.file_descriptor_proto]
+    assert [[m.name for m in s.method] for p in protos for s in p.service] == [[]]
