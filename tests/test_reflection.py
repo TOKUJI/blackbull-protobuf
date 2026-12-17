@@ -175,22 +175,27 @@ def _host_health_gencode_with_list():
     health = descriptor_pb2.FileDescriptorProto()
     _descriptors.HEALTH_FILE.CopyToProto(health)
     health.name = 'grpc_health/v1/health.proto'
+    health.message_type.add(name='HealthListResponse')
     health.service[0].method.add(
         name='List', input_type='.grpc.health.v1.HealthCheckRequest',
-        output_type='.grpc.health.v1.HealthCheckResponse')
+        output_type='.grpc.health.v1.HealthListResponse')
     pool.AddSerializedFile(health.SerializeToString())
     uses = descriptor_pb2.FileDescriptorProto(
         name='app/uses_health.proto', package='app', syntax='proto3',
         dependency=['grpc_health/v1/health.proto'])
     uses.message_type.add(name='Wrap').field.add(
-        name='check', number=1, label=1, type=11,
-        type_name='.grpc.health.v1.HealthCheckRequest')
+        name='listed', number=1, label=1, type=11,
+        type_name='.grpc.health.v1.HealthListResponse')
     pool.AddSerializedFile(uses.SerializeToString())
 
 
 def _health_methods(resp) -> list[list[str]]:
+    """The Health services' method names, after checking the closure builds."""
     protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
               for b in resp.file_descriptor_response.file_descriptor_proto]
+    fresh = descriptor_pool.DescriptorPool()
+    for proto in protos:
+        fresh.Add(proto)
     return [[m.name for m in service.method] for p in protos
             for service in p.service if service.name == 'Health']
 
@@ -235,33 +240,82 @@ async def test_a_partial_servicer_advertises_only_what_it_implements(refl):
     assert resp.error_response.error_code == int(GrpcStatus.NOT_FOUND)
 
 
-@pytest.mark.asyncio
-async def test_a_service_registered_from_a_newer_copy_keeps_its_methods(refl):
-    """A service registered from a newer copy of a file the default pool also
-    holds is described from that copy, so a method only it has is served and
-    advertised."""
-    proto = descriptor_pb2.FileDescriptorProto()
-    bbtest_pb2.DESCRIPTOR.CopyToProto(proto)
-    [greeter] = [s for s in proto.service if s.name == 'Greeter']
-    greeter.method.add(name='Extra', input_type='.bbtest.HelloRequest',
-                       output_type='.bbtest.HelloReply')
-    pool = descriptor_pool.DescriptorPool()
-    pool.AddSerializedFile(proto.SerializeToString())
-    service = pool.FindServiceByName('bbtest.Greeter')
 
-    class Newer:
-        async def SayHello(self, request, context):
+def _syn_file(name: str, messages: list[str], methods: list[str]):
+    proto = descriptor_pb2.FileDescriptorProto(name=name, package='syn', syntax='proto3')
+    for message in messages:
+        proto.message_type.add(name=message)
+    service = proto.service.add(name='S')
+    for method in methods:
+        service.method.add(name=method, input_type='.syn.A', output_type='.syn.A')
+    return proto
+
+
+def _syn_default_pool():
+    """In the default pool: syn/svc.proto (A, B; S.M) and syn/uses.proto,
+    whose Uses holds a B."""
+    pool = descriptor_pool.Default()
+    try:
+        pool.FindFileByName('syn/uses.proto')
+        return
+    except KeyError:
+        pass
+    pool.Add(_syn_file('syn/svc.proto', ['A', 'B'], ['M']))
+    uses = descriptor_pb2.FileDescriptorProto(
+        name='syn/uses.proto', package='syn', syntax='proto3',
+        dependency=['syn/svc.proto'])
+    uses.message_type.add(name='Uses').field.add(
+        name='b', number=1, label=1, type=11, type_name='.syn.B')
+    pool.Add(uses)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('registered_name', ['syn/svc.proto', 'syn/svc_v2.proto'])
+async def test_a_service_registered_from_another_copy(refl, registered_name):
+    """S is registered from a copy that has only A and adds N.  Describing S
+    advertises exactly M and N; every answer builds on its own."""
+    _syn_default_pool()
+    private = descriptor_pool.DescriptorPool()
+    private.Add(_syn_file(registered_name, ['A'], ['M', 'N']))
+
+    class Impl:
+        async def M(self, request, context):
             return request
 
-        async def Extra(self, request, context):
+        async def N(self, request, context):
             return request
 
     reg = GrpcServiceRegistry()
-    add_servicer(reg, Newer(), service)
+    add_servicer(reg, Impl(), private.FindServiceByName('syn.S'))
     enable_reflection(reg)
     _Req, _, _ = refl
-    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.Greeter.Extra'))
+
+    def described(resp):
+        protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
+                  for b in resp.file_descriptor_response.file_descriptor_proto]
+        fresh = descriptor_pool.DescriptorPool()
+        for proto in protos:
+            fresh.Add(proto)
+        return [[m.name for m in s.method] for p in protos for s in p.service]
+
+    for symbol in ('syn.S', 'syn.S.N'):
+        (resp,) = await _ask(refl, reg, _Req(file_containing_symbol=symbol))
+        assert described(resp) == [['M', 'N']], symbol
+    for symbol in ('syn.Uses', 'syn.B'):
+        (resp,) = await _ask(refl, reg, _Req(file_containing_symbol=symbol))
+        described(resp)
+
+
+@pytest.mark.asyncio
+async def test_a_service_serving_no_method_advertises_none(refl):
+    class Nothing:
+        pass
+
+    reg = GrpcServiceRegistry()
+    add_servicer(reg, Nothing(), bbtest_pb2.DESCRIPTOR.services_by_name['Greeter'])
+    enable_reflection(reg)
+    _Req, _, _ = refl
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.HelloRequest'))
     protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
               for b in resp.file_descriptor_response.file_descriptor_proto]
-    [described] = [s for p in protos for s in p.service if s.name == 'Greeter']
-    assert [m.name for m in described.method] == ['SayHello', 'Extra']
+    assert [[m.name for m in s.method] for p in protos for s in p.service] == [[]]
