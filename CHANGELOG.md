@@ -4,7 +4,7 @@ All notable changes to `blackbull-protobuf` are documented here.
 Versioning is ZeroVer (0.MINOR.PATCH), independent of the BlackBull
 framework's own version.
 
-## [Unreleased]
+## [0.2.1] — 2026-12-17
 
 ### Fixed
 
