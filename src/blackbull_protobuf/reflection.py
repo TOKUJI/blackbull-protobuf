@@ -123,7 +123,9 @@ def _file_closure(served: _Served, fd: FileDescriptor) -> list[bytes]:
         f.CopyToProto(proto)
         prefix = f'{proto.package}.' if proto.package else ''
         for service in proto.service:
-            names = served.methods.get(prefix + service.name)
+            full_name = prefix + service.name
+            names = served.methods.get(
+                full_name, set() if full_name in served.services else None)
             if names is not None:
                 methods = [m for m in service.method if m.name in names]
                 del service.method[:]
