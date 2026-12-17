@@ -12,9 +12,9 @@ application's generated ``*_pb2`` modules register) and then this package's
 private pool (where the vendored health/reflection descriptors live), so
 every service wired through :func:`~blackbull_protobuf.adapter.add_servicer`,
 :func:`~blackbull_protobuf.health.enable_health`, or this module is
-describable.  A file a registered service came from is answered with that
-service's copy, and every service the registry serves is described with
-only the methods it serves.  Raw-bytes
+describable.  A registered service, or one of its methods, is answered from
+the file it was registered from; every file answered describes a service the
+registry serves with only the methods it serves.  Raw-bytes
 services registered directly on the registry have no descriptors: they are
 still *listed*, but describing them answers NOT_FOUND.
 
@@ -61,10 +61,10 @@ def _find(finder_name: str, *args):
 
 
 class _Served:
-    """What one registry serves: method names per service, and the files
-    its registered services came from, by name."""
+    """What one registry serves: method names per service, and the
+    descriptors its services were registered from."""
 
-    __slots__ = ('files', 'methods')
+    __slots__ = ('methods', 'services')
 
     def __init__(self, registry: GrpcServiceRegistry) -> None:
         self.methods: dict[str, set[str]] = {}
@@ -72,11 +72,7 @@ class _Served:
             service, _, method = path.lstrip('/').rpartition('/')
             if service:
                 self.methods.setdefault(service, set()).add(method)
-        self.files = {s.file.name: s.file
-                      for s in _SERVICES.get(registry, {}).values()}
-
-    def file(self, fd: FileDescriptor) -> FileDescriptor:
-        return self.files.get(fd.name, fd)
+        self.services = _SERVICES.get(registry, {})
 
 
 def _find_file_containing_symbol(served: _Served,
@@ -86,13 +82,21 @@ def _find_file_containing_symbol(served: _Served,
     index files, messages, enums, and services but not individual methods,
     while gRPC's C++ reflection answers them — and ``grpcurl describe`` on a
     method depends on that."""
+    service = served.services.get(symbol)
+    if service is not None:
+        return service.file
+    parent, _, child = symbol.rpartition('.')
+    service = served.services.get(parent)
+    if service is not None:
+        if child not in served.methods.get(parent, ()):
+            raise KeyError(symbol)
+        return service.file
     try:
-        return served.file(_find('FindFileContainingSymbol', symbol))
+        return _find('FindFileContainingSymbol', symbol)
     except KeyError:
-        parent, _, child = symbol.rpartition('.')
         if not parent:
             raise
-        fd = served.file(_find('FindFileContainingSymbol', parent))
+        fd = _find('FindFileContainingSymbol', parent)
         try:
             service = _find('FindServiceByName', parent)
         except KeyError:
@@ -110,7 +114,6 @@ def _file_closure(served: _Served, fd: FileDescriptor) -> list[bytes]:
     seen: set[str] = set()
 
     def visit(f: FileDescriptor) -> None:
-        f = served.file(f)
         if f.name in seen:
             return
         seen.add(f.name)

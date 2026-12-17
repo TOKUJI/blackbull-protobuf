@@ -9,12 +9,13 @@ framework's own version.
 ### Fixed
 
 - **Reflection advertises only the methods the registry serves (BLA-573).**
-  Every file reflection returns, imports included, lists a served service
-  with only its registered methods, so a host's newer `grpc_health` gencode
-  no longer advertises `Health.List`, which `enable_health` does not
-  implement, and a partial servicer no longer advertises the methods
-  `add_servicer` skipped; such a method symbol answers NOT_FOUND. A file a
-  registered service came from is answered with that service's copy.
+  A registered service, or one of its methods, is described from the file it
+  was registered from, and every file reflection returns, imports included,
+  lists a served service with only its served methods. A host's newer
+  `grpc_health` gencode therefore no longer advertises `Health.List`, which
+  `enable_health` does not implement, and a partial servicer no longer
+  advertises the methods `add_servicer` skipped; such a method symbol answers
+  NOT_FOUND.
 
 ## [0.2.0] — 2026-07-13
 
