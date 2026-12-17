@@ -219,3 +219,17 @@ async def test_an_unimplemented_method_of_a_registered_service_is_not_found(refl
     (resp,) = await _ask(refl, _registry(),
                          _Req(file_containing_symbol='grpc.health.v1.Health.List'))
     assert resp.error_response.error_code == int(GrpcStatus.NOT_FOUND)
+
+
+@pytest.mark.asyncio
+async def test_a_partial_servicer_advertises_only_what_it_implements(refl):
+    """Greeter implements SayHello only; add_servicer skips the rest."""
+    _Req, _, _ = refl
+    reg = _registry()
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.Greeter'))
+    protos = [descriptor_pb2.FileDescriptorProto.FromString(b)
+              for b in resp.file_descriptor_response.file_descriptor_proto]
+    [greeter] = [s for p in protos for s in p.service if s.name == 'Greeter']
+    assert [m.name for m in greeter.method] == ['SayHello']
+    (resp,) = await _ask(refl, reg, _Req(file_containing_symbol='bbtest.Greeter.BidiHello'))
+    assert resp.error_response.error_code == int(GrpcStatus.NOT_FOUND)

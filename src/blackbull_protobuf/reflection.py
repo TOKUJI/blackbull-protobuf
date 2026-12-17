@@ -12,9 +12,8 @@ application's generated ``*_pb2`` modules register) and then this package's
 private pool (where the vendored health/reflection descriptors live), so
 every service wired through :func:`~blackbull_protobuf.adapter.add_servicer`,
 :func:`~blackbull_protobuf.health.enable_health`, or this module is
-describable.  A service registered on the registry is described with only
-the methods its registration implements, whichever copy of its file a pool
-holds.  Raw-bytes services registered directly on the registry have no
+describable.  A service served by the registry is described with only the
+methods it serves, whichever copy of its file a pool holds.  Raw-bytes services registered directly on the registry have no
 descriptors: they are still *listed*, but describing them answers NOT_FOUND.
 
 Per the reflection protocol, lookup failures are reported as an
@@ -28,7 +27,7 @@ from google.protobuf.descriptor import FileDescriptor
 from blackbull.grpc import GrpcServiceRegistry, GrpcStatus
 
 from . import _descriptors
-from .adapter import _SERVICES, _from_bytes, _record_service
+from .adapter import _from_bytes, _record_service
 
 # (service descriptor, request class, response class) per package version,
 # v1alpha first so registration order (and list_services order) is stable
@@ -59,7 +58,7 @@ def _find(finder_name: str, *args):
     raise KeyError(args)
 
 
-def _find_file_containing_symbol(registry: GrpcServiceRegistry,
+def _find_file_containing_symbol(served: dict[str, set[str]],
                                  symbol: str) -> FileDescriptor:
     """``FindFileContainingSymbol`` across the pools, with a parent-scope
     fallback for *method* symbols (``pkg.Service.Method``): the Python pools
@@ -77,20 +76,18 @@ def _find_file_containing_symbol(registry: GrpcServiceRegistry,
             service = _find('FindServiceByName', parent)
         except KeyError:
             return fd       # parent is a message/enum — fields resolve to it
-        service = _SERVICES.get(registry, {}).get(parent, service)
-        if child not in service.methods_by_name:
+        if child not in served.get(parent, service.methods_by_name):
             raise KeyError(symbol)
         return fd
 
 
-def _file_closure(registry: GrpcServiceRegistry,
+def _file_closure(served: dict[str, set[str]],
                   fd: FileDescriptor) -> list[bytes]:
     """Serialized FileDescriptorProtos of *fd* and its transitive imports,
     dependencies first — clients (grpcurl) need the imports to build the
     file, and sending the closure saves them a request round-trip per dep."""
     out: list[bytes] = []
     seen: set[str] = set()
-    registered = _SERVICES.get(registry, {})
 
     def visit(f: FileDescriptor) -> None:
         if f.name in seen:
@@ -102,10 +99,9 @@ def _file_closure(registry: GrpcServiceRegistry,
         f.CopyToProto(proto)
         prefix = f'{proto.package}.' if proto.package else ''
         for service in proto.service:
-            implemented = registered.get(prefix + service.name)
-            if implemented is not None:
-                methods = [m for m in service.method
-                           if m.name in implemented.methods_by_name]
+            names = served.get(prefix + service.name)
+            if names is not None:
+                methods = [m for m in service.method if m.name in names]
                 del service.method[:]
                 service.method.extend(methods)
         out.append(proto.SerializeToString())
@@ -114,16 +110,16 @@ def _file_closure(registry: GrpcServiceRegistry,
     return out
 
 
-def _service_names(registry: GrpcServiceRegistry) -> list[str]:
-    """Unique fully-qualified service names from the registry's method paths
-    (``/pkg.Service/Method``), in registration order — covers raw-bytes
-    services with no descriptors too."""
-    names: dict[str, None] = {}
+def _served(registry: GrpcServiceRegistry) -> dict[str, set[str]]:
+    """Method names per fully-qualified service from the registry's paths
+    (``/pkg.Service/Method``), services in registration order — raw-bytes
+    services with no descriptors included."""
+    served: dict[str, set[str]] = {}
     for path in registry.methods():
         service, _, method = path.lstrip('/').rpartition('/')
         if service:
-            names.setdefault(service)
-    return list(names)
+            served.setdefault(service, set()).add(method)
+    return served
 
 
 def enable_reflection(registry: GrpcServiceRegistry) -> None:
@@ -143,19 +139,20 @@ def _register_version(registry: GrpcServiceRegistry, service,
             resp = response_cls(valid_host=req.host)
             resp.original_request.CopyFrom(req)
             kind = req.WhichOneof('message_request')
+            served = _served(registry)
             try:
                 if kind == 'list_services':
-                    for name in _service_names(registry):
+                    for name in served:
                         resp.list_services_response.service.add(name=name)
                 elif kind == 'file_by_filename':
                     fd = _find('FindFileByName', req.file_by_filename)
                     resp.file_descriptor_response.file_descriptor_proto.extend(
-                        _file_closure(registry, fd))
+                        _file_closure(served, fd))
                 elif kind == 'file_containing_symbol':
                     fd = _find_file_containing_symbol(
-                        registry, req.file_containing_symbol)
+                        served, req.file_containing_symbol)
                     resp.file_descriptor_response.file_descriptor_proto.extend(
-                        _file_closure(registry, fd))
+                        _file_closure(served, fd))
                 elif kind == 'file_containing_extension':
                     ext_req = req.file_containing_extension
                     message = _find('FindMessageTypeByName',
@@ -163,7 +160,7 @@ def _register_version(registry: GrpcServiceRegistry, service,
                     ext = message.file.pool.FindExtensionByNumber(
                         message, ext_req.extension_number)
                     resp.file_descriptor_response.file_descriptor_proto.extend(
-                        _file_closure(registry, ext.file))
+                        _file_closure(served, ext.file))
                 elif kind == 'all_extension_numbers_of_type':
                     name = req.all_extension_numbers_of_type
                     message = _find('FindMessageTypeByName', name)
